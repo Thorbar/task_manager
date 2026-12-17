@@ -2,51 +2,52 @@ package auth
 
 import (
 	"errors"
+	"github.com/golang-jwt/jwt/v5"
 	"os"
 	"time"
-
-	"task-manager/backend-go/internal/i18n"
-
-	"github.com/golang-jwt/jwt/v5"
-	"github.com/joho/godotenv"
 )
 
-var jwtKey []byte
-
-// Initialize JWT secret key from environment variables
-func init() {
-	_ = godotenv.Load()
-	jwtKey = []byte(os.Getenv("JWT_SECRET"))
+type claims struct {
+	UserID int `json:"user_id"`
+	jwt.RegisteredClaims
 }
 
-// GenerateJWT creates a signed JWT token containing the user ID and expiration
+func secret() ([]byte, error) {
+	key := []byte(os.Getenv("JWT_SECRET"))
+	if len(key) < 32 {
+		return nil, errors.New("JWT secret is not configured")
+	}
+	return key, nil
+}
+
 func GenerateJWT(userID int) (string, error) {
-	claims := jwt.MapClaims{
-		"user_id": userID,
-		"exp":     time.Now().Add(72 * time.Hour).Unix(),
+	key, err := secret()
+	if err != nil {
+		return "", err
 	}
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return token.SignedString(jwtKey)
+	if userID <= 0 {
+		return "", errors.New("invalid user ID")
+	}
+	now := time.Now()
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims{
+		UserID: userID,
+		RegisteredClaims: jwt.RegisteredClaims{
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(now.Add(24 * time.Hour)),
+		},
+	}).SignedString(key)
 }
 
-// ParseToken validates the JWT token string and extracts the user ID
-func ParseToken(tokenStr string) (int, error) {
-	token, err := jwt.Parse(tokenStr, func(token *jwt.Token) (interface{}, error) {
-		return jwtKey, nil
-	})
-	if err != nil || !token.Valid {
-		return 0, errors.New(i18n.T("error.invalid_token"))
+func ParseToken(raw string) (int, error) {
+	key, err := secret()
+	if err != nil {
+		return 0, err
 	}
-
-	claims, ok := token.Claims.(jwt.MapClaims)
-	if !ok {
-		return 0, errors.New(i18n.T("error.invalid_token_claims"))
+	c := &claims{}
+	token, err := jwt.ParseWithClaims(raw, c, func(_ *jwt.Token) (any, error) { return key, nil },
+		jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
+	if err != nil || !token.Valid || c.UserID <= 0 {
+		return 0, errors.New("invalid token")
 	}
-
-	userIDFloat, ok := claims["user_id"].(float64)
-	if !ok {
-		return 0, errors.New(i18n.T("error.invalid_token_claims"))
-	}
-
-	return int(userIDFloat), nil
+	return c.UserID, nil
 }

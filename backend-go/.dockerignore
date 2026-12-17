@@ -1,6 +1,8 @@
-vendor
 .git
-.gitignore
-README.md
+.env
+.env.*
+vendor
+bin
 *.log
-
+*.exe
+*.test

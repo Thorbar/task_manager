@@ -1,22 +1,37 @@
 <script lang="ts">
-  import LanguageSelector from '$lib/components/LanguageSelector.svelte';
-  import CookieBanner from '$lib/components/CookieBanner.svelte';
+  import { onMount } from 'svelte';
+  import { page } from '$app/state';
+  import { initLocale, languages, locale, t } from '$lib/i18n/i18n';
   import '../app.css';
+  onMount(initLocale);
+  let { children } = $props();
 </script>
-<!--   
-    Main layout component for the app.
-    - Includes a header with the language selector centered for user locale preferences.
-    - Wraps page content inside <main> with padding and max-width constraints.
-    - Renders a cookie consent banner to comply with privacy regulations.
-    This layout is applied globally, providing consistent UI elements across pages.   
-  -->
-<header class="bg-slate-500 shadow-md ">
-  <div class="max-w-1xl flex justify-center">
-    <LanguageSelector />
+
+<svelte:head>
+  <meta name="theme-color" content="#f5f7fb" />
+  <meta name="description" content="Task Manager • Organiza tus tareas, gestiona tu tiempo." />
+  <meta name="referrer" content="no-referrer" />
+</svelte:head>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href={page.url.pathname === '/tasks' ? '/tasks' : '/'} aria-label="Task Manager">
+      <span class="brand-mark" aria-hidden="true">✓</span>
+      <span>Task<span class="brand-accent">Manager</span></span>
+    </a>
+    <div class="topbar-actions">
+      <label class="locale-select">
+        <span class="sr-only">{$t('language')}</span>
+        <span class="locale-symbol" aria-hidden="true">◎</span>
+        <select bind:value={$locale}>
+          {#each languages as language}
+            <option value={language.code}>{language.label}</option>
+          {/each}
+        </select>
+      </label>
+      {#if page.url.pathname === '/'}
+        <a class="btn secondary nav-login" href="/login">{$t('login')}</a>
+      {/if}
+    </div>
   </div>
 </header>
-
-<main class="max-w-7xl mx-auto px-8 py-10">
-  <slot />
-  <CookieBanner />
-</main>
+{@render children()}

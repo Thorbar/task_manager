@@ -1,69 +1,47 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
 
-// Config holds application environment variables
 type Config struct {
-	DBUser     string
-	DBPassword string
-	DBHost     string
-	DBPort     string
-	DBName     string
-	Port       string
-	JWTSecret  string
+	DBUser, DBPassword, DBHost, DBPort, DBName string
+	Port, JWTSecret, FrontendURL               string
+	AllowedOrigins                             []string
 }
-/* NEED TO BE OPTIMIZED
+
 func Load() (*Config, error) {
-	env := os.Getenv("APP_ENV")
-	if env == "" {
-		env = "development" // Valor por defecto
+	// External environment variables take precedence; .env is optional in Docker.
+	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("load environment: %w", err)
 	}
-
-	// Carga .env (base) + .env.[entorno] (específico)
-	err := godotenv.Load(".env", ".env."+env)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", i18n.T("error.i18n.load"), err)
+	cfg := &Config{
+		DBUser: env("DB_USER", "taskmanager"), DBPassword: os.Getenv("DB_PASSWORD"),
+		DBHost: env("DB_HOST", "127.0.0.1"), DBPort: env("DB_PORT", "3306"),
+		DBName: env("DB_NAME", "task_manager"), Port: ":" + env("PORT", "8080"),
+		JWTSecret: os.Getenv("JWT_SECRET"), FrontendURL: env("FRONTEND_URL", "http://localhost:5173"),
+		AllowedOrigins: strings.Split(env("ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:4173"), ","),
 	}
-
-	return &Config{
-		DBUser:     os.Getenv("DB_USER"),
-		DBPassword: os.Getenv("DB_PASSWORD"),
-		DBHost:     os.Getenv("DB_HOST"),
-		DBPort:     os.Getenv("DB_PORT"),
-		DBName:     os.Getenv("DB_NAME"),
-		JWTSecret:  os.Getenv("JWT_SECRET"),
-		Port:       getPort(),
-	}, nil
+	if len(cfg.JWTSecret) < 32 {
+		return nil, errors.New("JWT_SECRET must contain at least 32 characters")
+	}
+	if cfg.DBPassword == "" {
+		return nil, errors.New("DB_PASSWORD is required")
+	}
+	for i := range cfg.AllowedOrigins {
+		cfg.AllowedOrigins[i] = strings.TrimSpace(cfg.AllowedOrigins[i])
+	}
+	return cfg, nil
 }
-*/
-// Load reads environment variables and returns a Config instance
-func Load() (*Config, error) {
-	if err := godotenv.Load(".env"); err != nil {
-		return nil, fmt.Errorf("no se pudo cargar .env: %w", err)
-	}
 
-	return &Config{
-		DBUser:     os.Getenv("DB_USER"),
-		DBPassword: os.Getenv("DB_PASSWORD"),
-		DBHost:     os.Getenv("DB_HOST"),
-		DBPort:     os.Getenv("DB_PORT"),
-		DBName:     os.Getenv("DB_NAME"),
-		JWTSecret:  os.Getenv("JWT_SECRET"),
-		Port:       getPort(),
-	}, nil
-
-	
-}
-// getPort returns the server port, defaulting to :8080 if not set
-func getPort() string {
-	port := os.Getenv("PORT")
-	if port == "" {
-		return ":8080"
+func env(key, fallback string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
 	}
-	return ":" + port
+	return fallback
 }

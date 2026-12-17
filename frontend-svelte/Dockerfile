@@ -1,16 +1,18 @@
-# Frontend Dockerfile (frontend-svelte/Dockerfile)
-
-FROM node:20-alpine
-
+FROM node:22-alpine AS builder
 WORKDIR /app
-
-# Copy files needed
+COPY package.json package-lock.json .npmrc ./
+RUN npm ci
 COPY . .
+RUN npm run build
+RUN npm prune --omit=dev
 
-# Install dependencies
-RUN npm install
-
-# Expose dev port server
+FROM node:22-alpine
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=builder --chown=node:node /app/build ./build
+COPY --from=builder --chown=node:node /app/node_modules ./node_modules
+COPY --from=builder --chown=node:node /app/package.json ./
+USER node
 EXPOSE 5173
-
-CMD ["npm", "run", "dev", "--", "--host"]
+ENV PORT=5173
+CMD ["node", "build"]

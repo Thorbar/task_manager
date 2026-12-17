@@ -1,218 +1,149 @@
 package task
 
 import (
-	"encoding/json"
+	"database/sql"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
-	"task-manager/backend-go/db"
 	"task-manager/backend-go/internal/auth"
-	"task-manager/backend-go/internal/i18n"
-	"time"
+	"task-manager/backend-go/internal/httpx"
+	"task-manager/backend-go/models"
+	"unicode/utf8"
 )
 
-// TasksRouter routes HTTP methods to appropriate handlers.
-func TasksRouter(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		GetTasksHandler(w, r)
-	case http.MethodPost:
-		CreateTaskHandler(w, r)
-	case http.MethodPut:
-		UpdateTaskHandler(w, r)
-	case http.MethodDelete:
-		DeleteTaskHandler(w, r)
-	default:
-		http.Error(w, i18n.T("error.method_not_allowed"), http.StatusMethodNotAllowed)
-	}
+type Handler struct{ DB *sql.DB }
+
+const selectTask = `SELECT t.id, t.user_id, u.username, t.title, COALESCE(t.description,''), t.status, t.created_at
+	FROM tasks t JOIN users u ON u.id = t.user_id`
+
+type scanner interface{ Scan(...any) error }
+
+func scanTask(row scanner) (models.Task, error) {
+	var t models.Task
+	err := row.Scan(&t.ID, &t.UserID, &t.Username, &t.Title, &t.Description, &t.Status, &t.CreatedAt)
+	return t, err
 }
 
-// GetTasksHandler returns all tasks for the authenticated user.
-func GetTasksHandler(w http.ResponseWriter, r *http.Request) {
-	userID, err := getUserIDFromAuthHeader(r)
+func (h Handler) List(w http.ResponseWriter, r *http.Request) {
+	uid, _ := auth.UserIDFromContext(r.Context())
+	rows, err := h.DB.QueryContext(r.Context(), selectTask+" WHERE t.user_id = ? ORDER BY t.created_at DESC,t.id DESC", uid)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
-		return
-	}
-
-	rows, err := db.DB.Query(`
-		SELECT t.id, t.title, t.description, t.status, t.created_at, t.user_id, u.username
-		FROM tasks t
-		JOIN users u ON t.user_id = u.id
-		WHERE u.id = ?`, userID)
-	if err != nil {
-		http.Error(w, i18n.T("error.query_tasks_failed"), http.StatusInternalServerError)
+		httpx.Error(w, 500, "errorFetchingTasks")
 		return
 	}
 	defer rows.Close()
-
-	var tasks []Task
+	tasks := make([]models.Task, 0)
 	for rows.Next() {
-		var task Task
-		if err := rows.Scan(
-			&task.ID, &task.Title, &task.Description, &task.Status,
-			&task.CreatedAt, &task.UserID, &task.Username,
-		); err != nil {
-			http.Error(w, i18n.T("error.read_tasks_failed"), http.StatusInternalServerError)
+		t, err := scanTask(rows)
+		if err != nil {
+			httpx.Error(w, 500, "errorFetchingTasks")
 			return
 		}
-		tasks = append(tasks, task)
+		tasks = append(tasks, t)
 	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"tasks": tasks})
+	if rows.Err() != nil {
+		httpx.Error(w, 500, "errorFetchingTasks")
+		return
+	}
+	httpx.JSON(w, 200, map[string]any{"tasks": tasks})
 }
 
-// CreateTaskHandler creates a new task for the authenticated user.
-func CreateTaskHandler(w http.ResponseWriter, r *http.Request) {
-	userID, err := getUserIDFromAuthHeader(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
-		return
-	}
-
-	var newTask Task
-	if err := json.NewDecoder(r.Body).Decode(&newTask); err != nil {
-		http.Error(w, i18n.T("error.invalid_data"), http.StatusBadRequest)
-		return
-	}
-
-	createdAt := time.Now()
-	query := `
-		INSERT INTO tasks (title, description, status, created_at, user_id)
-		VALUES (?, ?, 'pending', ?, ?)
-	`
-	res, err := db.DB.Exec(query, newTask.Title, newTask.Description, createdAt, userID)
-	if err != nil {
-		http.Error(w, i18n.T("error.create_task_failed"), http.StatusInternalServerError)
-		return
-	}
-
-	taskID, err := res.LastInsertId()
-	if err != nil {
-		http.Error(w, i18n.T("error.retrieve_task_id_failed"), http.StatusInternalServerError)
-		return
-	}
-
-	var created Task
-	query = `
-		SELECT t.id, t.title, t.description, t.status, t.created_at, t.user_id, u.username
-		FROM tasks t
-		JOIN users u ON t.user_id = u.id
-		WHERE t.id = ?
-	`
-	err = db.DB.QueryRow(query, taskID).Scan(
-		&created.ID,
-		&created.Title,
-		&created.Description,
-		&created.Status,
-		&created.CreatedAt,
-		&created.UserID,
-		&created.Username,
-	)
-	if err != nil {
-		http.Error(w, i18n.T("error.get_task_failed"), http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(created)
+type input struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Status      string `json:"status"`
 }
 
-// UpdateTaskHandler updates an existing task owned by the authenticated user.
-func UpdateTaskHandler(w http.ResponseWriter, r *http.Request) {
-	userID, err := getUserIDFromAuthHeader(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
-		return
+func (in *input) valid() bool {
+	in.Title, in.Description = strings.TrimSpace(in.Title), strings.TrimSpace(in.Description)
+	return in.Title != "" && utf8.RuneCountInString(in.Title) <= 255 &&
+		utf8.RuneCountInString(in.Description) <= 4000 && (in.Status == "pending" || in.Status == "completed")
+}
+func taskID(w http.ResponseWriter, r *http.Request) (int, bool) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id <= 0 {
+		httpx.Error(w, 400, "invalidData")
+		return 0, false
 	}
-
-	idStr := strings.TrimPrefix(r.URL.Path, "/api/tasks/")
-	idStr = strings.TrimSuffix(idStr, "/update")
-	taskID, err := strconv.Atoi(idStr)
-	if err != nil {
-		http.Error(w, i18n.T("error.invalid_id"), http.StatusBadRequest)
-		return
-	}
-
-	var updatedTask Task
-	if err := json.NewDecoder(r.Body).Decode(&updatedTask); err != nil {
-		http.Error(w, i18n.T("error.invalid_data"), http.StatusBadRequest)
-		return
-	}
-
-	query := `
-		UPDATE tasks
-		SET title = ?, description = ?, status = ?
-		WHERE id = ? AND user_id = ?
-	`
-	_, err = db.DB.Exec(query, updatedTask.Title, updatedTask.Description, updatedTask.Status, taskID, userID)
-	if err != nil {
-		http.Error(w, i18n.T("error.update_task_failed"), http.StatusInternalServerError)
-		return
-	}
-
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]string{"message": i18n.T("message.task_updated")})
+	return id, true
 }
 
-// DeleteTaskHandler deletes a task owned by the authenticated user.
-func DeleteTaskHandler(w http.ResponseWriter, r *http.Request) {
-	userID, err := getUserIDFromAuthHeader(r)
+func (h Handler) Create(w http.ResponseWriter, r *http.Request) {
+	uid, _ := auth.UserIDFromContext(r.Context())
+	var in input
+	err := httpx.Decode(w, r, &in)
+	if in.Status == "" {
+		in.Status = "pending"
+	}
+	if err != nil || !in.valid() {
+		httpx.Error(w, 400, "invalidTask")
+		return
+	}
+	res, err := h.DB.ExecContext(r.Context(), `INSERT INTO tasks (title,description,status,user_id) VALUES (?,?,?,?)`, in.Title, in.Description, in.Status, uid)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
+		httpx.Error(w, 500, "serverError")
 		return
 	}
-
-	parts := strings.Split(r.URL.Path, "/")
-	if len(parts) < 4 {
-		http.Error(w, i18n.T("error.invalid_id"), http.StatusBadRequest)
-		return
-	}
-	taskID, err := strconv.Atoi(parts[3])
+	id, err := res.LastInsertId()
 	if err != nil {
-		http.Error(w, i18n.T("error.invalid_id"), http.StatusBadRequest)
+		httpx.Error(w, 500, "serverError")
 		return
 	}
-
-	query := `DELETE FROM tasks WHERE id = ? AND user_id = ?`
-	res, err := db.DB.Exec(query, taskID, userID)
-	if err != nil {
-		http.Error(w, i18n.T("error.delete_task_failed"), http.StatusInternalServerError)
-		return
-	}
-
-	rowsAffected, _ := res.RowsAffected()
-	if rowsAffected == 0 {
-		http.Error(w, i18n.T("error.task_not_found_or_not_owned"), http.StatusNotFound)
-		return
-	}
-
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]string{"message": i18n.T("message.task_deleted")})
+	h.sendTask(w, r, id, uid, 201)
 }
 
-// getUserIDFromAuthHeader extracts and validates the user ID from the Authorization header.
-func getUserIDFromAuthHeader(r *http.Request) (int, error) {
-	authHeader := r.Header.Get("Authorization")
-	if !strings.HasPrefix(authHeader, "Bearer ") {
-		return 0, &authError{i18n.T("error.token_not_provided")}
+func (h Handler) sendTask(w http.ResponseWriter, r *http.Request, id int64, uid, status int) {
+	t, err := scanTask(h.DB.QueryRowContext(r.Context(), selectTask+" WHERE t.id = ? AND t.user_id = ?", id, uid))
+	if errors.Is(err, sql.ErrNoRows) {
+		httpx.Error(w, 404, "taskNotFound")
+		return
 	}
-
-	token := strings.TrimPrefix(authHeader, "Bearer ")
-	userID, err := auth.ParseToken(token)
 	if err != nil {
-		return 0, &authError{i18n.T("error.invalid_token")}
+		httpx.Error(w, 500, "serverError")
+		return
 	}
-
-	return userID, nil
+	httpx.JSON(w, status, t)
 }
 
-// authError implements error interface for authentication errors.
-type authError struct {
-	message string
+func (h Handler) Update(w http.ResponseWriter, r *http.Request) {
+	uid, _ := auth.UserIDFromContext(r.Context())
+	id, ok := taskID(w, r)
+	if !ok {
+		return
+	}
+	var in input
+	if httpx.Decode(w, r, &in) != nil || !in.valid() {
+		httpx.Error(w, 400, "invalidTask")
+		return
+	}
+	_, err := h.DB.ExecContext(r.Context(), `UPDATE tasks SET title=?,description=?,status=? WHERE id=? AND user_id=?`, in.Title, in.Description, in.Status, id, uid)
+	if err != nil {
+		httpx.Error(w, 500, "errorUpdating")
+		return
+	}
+	h.sendTask(w, r, int64(id), uid, 200)
 }
 
-func (e *authError) Error() string {
-	return e.message
+func (h Handler) Delete(w http.ResponseWriter, r *http.Request) {
+	uid, _ := auth.UserIDFromContext(r.Context())
+	id, ok := taskID(w, r)
+	if !ok {
+		return
+	}
+	res, err := h.DB.ExecContext(r.Context(), `DELETE FROM tasks WHERE id=? AND user_id=?`, id, uid)
+	if err != nil {
+		httpx.Error(w, 500, "errorDeleting")
+		return
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		httpx.Error(w, 500, "errorDeleting")
+		return
+	}
+	if n == 0 {
+		httpx.Error(w, 404, "taskNotFound")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

@@ -1,30 +1,36 @@
 package auth_test
 
 import (
-	"testing"
-
+	"github.com/golang-jwt/jwt/v5"
 	"task-manager/backend-go/internal/auth"
-	"task-manager/backend-go/internal/i18n"
-
-	"github.com/stretchr/testify/assert"
+	"testing"
+	"time"
 )
 
-// TestGenerateJWT verifies JWT token creation with a valid user ID
-func TestGenerateJWT(t *testing.T) {
+func TestJWT(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-only-secret-with-at-least-32-characters")
 	token, err := auth.GenerateJWT(123)
-	assert.NoError(t, err, i18n.T("test.jwt.generate.no_error"))
-	assert.NotEmpty(t, token, i18n.T("test.jwt.generate.not_empty"))
-}
-
-// TestParseToken verifies parsing of a valid JWT token and matching user ID
-func TestParseToken(t *testing.T) {
-	userID := 123
-
-	// Generate token for testing parsing
-	token, err := auth.GenerateJWT(userID)
-	assert.NoError(t, err, i18n.T("test.jwt.parse.generate_no_error"))
-
-	parsedUserID, err := auth.ParseToken(token)
-	assert.NoError(t, err, i18n.T("test.jwt.parse.parse_no_error"))
-	assert.Equal(t, userID, parsedUserID, i18n.T("test.jwt.parse.match_id"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := auth.ParseToken(token); err != nil || id != 123 {
+		t.Fatalf("id=%d err=%v", id, err)
+	}
+	for _, raw := range []string{"bad", token + "a"} {
+		if _, err := auth.ParseToken(raw); err == nil {
+			t.Fatal("accepted invalid token")
+		}
+	}
+	expired, _ := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"user_id": 123, "exp": time.Now().Add(-time.Hour).Unix()}).SignedString([]byte("test-only-secret-with-at-least-32-characters"))
+	if _, err := auth.ParseToken(expired); err == nil {
+		t.Fatal("accepted expired token")
+	}
+	noExp, _ := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"user_id": 123}).SignedString([]byte("test-only-secret-with-at-least-32-characters"))
+	if _, err := auth.ParseToken(noExp); err == nil {
+		t.Fatal("accepted token without expiration")
+	}
+	t.Setenv("JWT_SECRET", "")
+	if _, err := auth.GenerateJWT(1); err == nil {
+		t.Fatal("accepted missing secret")
+	}
 }

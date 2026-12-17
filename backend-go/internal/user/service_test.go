@@ -3,7 +3,7 @@ package user_test
 import (
 	"context"
 	"database/sql"
-	"task-manager/backend-go/internal/i18n"
+
 	"task-manager/backend-go/internal/user"
 	"task-manager/backend-go/models"
 	"testing"
@@ -14,7 +14,7 @@ import (
 
 const (
 	testUsername = "thorbar"
-	testPassword = "abcd1"
+	testPassword = "Demo!1234"
 	testName     = "Thor"
 	testSurname  = "Odinson"
 	testEmail    = "thorbar@example.com"
@@ -22,6 +22,7 @@ const (
 
 // setupTestDB creates an in-memory SQLite database with users table for testing.
 func setupTestDB(t *testing.T) *sql.DB {
+	t.Setenv("JWT_SECRET", "test-only-secret-with-at-least-32-characters")
 	db, err := sql.Open("sqlite", ":memory:")
 	assert.NoError(t, err)
 
@@ -114,7 +115,7 @@ func TestLoginUser_WrongPassword(t *testing.T) {
 		Password: "wrongpass",
 	})
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), i18n.T("incorrect_password")) // Use i18n key for error message
+	assert.ErrorIs(t, err, user.ErrCredentials)
 }
 
 // TestLoginUser_UserNotFound ensures login fails when user doesn't exist.
@@ -130,7 +131,7 @@ func TestLoginUser_UserNotFound(t *testing.T) {
 		Password: "any",
 	})
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), i18n.T("user_not_found")) // Use i18n key for error message
+	assert.ErrorIs(t, err, user.ErrCredentials)
 }
 
 // TestRegisterUser_DuplicateUsername checks registration fails for duplicate username.
@@ -204,11 +205,11 @@ func TestUpdateUser_Success(t *testing.T) {
 	assert.NoError(t, err)
 
 	// Step 3: Update user info
-	newUsername := "thorgod"
+	newUsername := testUsername
 	newName := "tango"
 	newSurname := "express"
 
-	err = service.UpdateUser(userID, newName, newSurname)
+	err = service.UpdateUser(context.Background(), userID, newName, newSurname)
 	assert.NoError(t, err)
 
 	// Step 4: Confirm DB changes
